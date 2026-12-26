@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>portguard — who is listening on that port? / 谁占了这个端口？</title>
+<meta name="description" content="Paste netstat / ss / lsof output and see listening ports and processes. Pure JS, runs entirely in your browser.">
+<style>
+  :root { color-scheme: light dark; --fg:#1a1a1a; --bg:#fafafa; --card:#fff; --muted:#666; --line:#ddd; --accent:#0b6bcb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#e8e8e8; --bg:#14161a; --card:#1d2026; --muted:#9aa0aa; --line:#333842; --accent:#5aa9e6; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 920px; margin: 0 auto; padding: 2rem 1rem 3rem; }
+  h1 { margin:0 0 .25rem; font-size:2rem; }
+  .sub { color:var(--muted); margin:0 0 1.5rem; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem; margin-bottom:1rem; }
+  textarea { width:100%; min-height:170px; resize:vertical; font:13px/1.5 ui-monospace,Consolas,monospace;
+             color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.6rem; }
+  .row { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin:.7rem 0 0; }
+  button, select, input[type="number"] { font:inherit; font-size:.92rem; color:var(--fg); background:var(--bg);
+             border:1px solid var(--line); border-radius:8px; padding:.35rem .7rem; cursor:pointer; }
+  button:hover { border-color:var(--accent); color:var(--accent); }
+  label { font-size:.92rem; color:var(--muted); display:inline-flex; gap:.35rem; align-items:center; }
+  table { width:100%; border-collapse:collapse; font-size:.93rem; }
+  th, td { text-align:left; padding:.45rem .6rem; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; }
+  .wrap { overflow-x:auto; }
+  .port { font-weight:700; color:var(--accent); }
+  .empty { color:var(--muted); padding:1rem 0; }
+  code { font-family:ui-monospace,Consolas,monospace; font-size:.9em; background:var(--bg);
+         border:1px solid var(--line); border-radius:5px; padding:.05rem .35rem; }
+  footer { color:var(--muted); font-size:.9rem; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>🛡️ portguard</h1>
+  <p class="sub">Who is listening on that port? Paste <code>netstat</code> / <code>ss</code> / <code>lsof</code>
+     output below — parsing happens entirely in your browser, nothing is uploaded.<br>
+     谁占了这个端口？把 <code>netstat</code> / <code>ss</code> / <code>lsof</code> 的输出粘贴进来即可，
+     解析全在本地浏览器完成，不上传任何数据。</p>
+
+  <section class="card">
+    <textarea id="input" spellcheck="false"
+      placeholder="Paste output here… / 把输出粘贴到这里…&#10;&#10;Windows:  netstat -ano&#10;Linux:    ss -tulnp   (or netstat -tulnp)&#10;macOS:    lsof -nP -iTCP -sTCP:LISTEN"></textarea>
+    <div class="row">
+      <span style="color:var(--muted);font-size:.92rem">Try a sample / 试试样本:</span>
+      <button data-sample="ss">Linux ss</button>
+      <button data-sample="win">Windows netstat</button>
+      <button data-sample="lsof">macOS lsof</button>
+      <button id="clear">Clear / 清空</button>
+    </div>
+    <div class="row">
+      <label>Port / 端口 <input type="number" id="portFilter" min="1" max="65535" placeholder="any" style="width:6.5rem"></label>
+      <label>Sort / 排序
+        <select id="sort">
+          <option value="port">port / 端口</option>
+          <option value="process">process / 进程</option>
+          <option value="pid">PID</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="listeningOnly" checked> Listening only / 只看监听</label>
+      <span id="summary" style="color:var(--muted);font-size:.92rem"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="wrap" id="result"><p class="empty">No output yet — paste something above or load a sample.<br>暂无结果——粘贴输出或点一个样本。</p></div>
+  </section>
+
+  <footer>
+    <p>This page is the browser demo of the <strong>portguard</strong> CLI (Python 3.10+, zero dependencies):
+       <code>portguard list --sort memory</code>, <code>portguard check 8000</code>,
+       <code>portguard kill 8000</code> (dry-run unless <code>--yes</code>).<br>
+       本页是 portguard 命令行工具的浏览器演示版（Python 3.10+，零依赖）。MIT © manwcismo.</p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+/* Pure-JS port of portguard's parsers (netstat / ss / lsof). No dependencies. */
+
+function splitHostPort(token) {
+  token = token.trim();
+  let host, portS;
+  if (token.startsWith("[")) {
+    const end = token.indexOf("]");
+    if (end === -1 || token[end + 1] !== ":") return null;
+    host = token.slice(1, end); portS = token.slice(end + 2);
+  } else if (token.includes(":")) {
+    const i = token.lastIndexOf(":");
+    host = token.slice(0, i) || "*"; portS = token.slice(i + 1);
+  } else return null;
+  if (!/^\d+$/.test(portS)) return null;
+  const port = Number(portS);
+  return port <= 65535 ? [host, port] : null;
+}
+
+const WIN_RE = /^\s*(TCP|UDP)\s+(\S+)\s+(\S+)(?:\s+(\S+))?\s+(\d+)\s*$/i;
+const LINUX_RE = /^\s*(tcp6?|udp6?)\s+\d+\s+\d+\s+(\S+)\s+(\S+)(?:\s+(\S+))?(?:\s+(\S+))?\s*$/i;
+const SS_USER_RE = /\("([^"]+)",pid=(\d+),fd=\d+\)/g;
+const LSOF_RE = /^(\S+)\s+(\d+)\s+\S+\s+\S+\s+IPv[46]\s+\S+\s+\S+\s+(TCP|UDP)\s+(\S+)(?:\s+\(([^)]+)\))?\s*$/i;
+
+function parseNetstat(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    let m = line.match(WIN_RE);
+    if (m) {
+      const hp = splitHostPort(m[2]);
+      if (hp) out.push({ protocol: m[1].toLowerCase(), address: hp[0], port: hp[1],
+                         state: (m[4] || "").toUpperCase(), pid: Number(m[5]), process: "" });
+      continue;
+    }
+    m = line.match(LINUX_RE);
+    if (m) {
+      const hp = splitHostPort(m[2]);
+      if (!hp) continue;
+      let state = m[4] || "", pid = null, process = "";
+      for (const cand of [m[5], m[4]]) {
+        if (cand && cand.includes("/")) {
+          const [pidPart, prog] = cand.split("/", 2);
+          if (/^\d+$/.test(pidPart)) {
+            pid = Number(pidPart); process = prog;
+            if (cand === m[4]) state = "";
+            break;
+          }
+        }
+      }
+      out.push({ protocol: m[1].toLowerCase().replace(/6$/, ""), address: hp[0], port: hp[1],
+                 state: state.toUpperCase(), pid, process });
+    }
+  }
+  return out;
+}
+
+function parseSs(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5 || !["tcp", "udp"].includes(parts[0].toLowerCase())) continue;
+    const hp = splitHostPort(parts[4]);
+    if (!hp) continue;
+    const base = { protocol: parts[0].toLowerCase(), address: hp[0], port: hp[1],
+                   state: parts[1].toUpperCase(), pid: null, process: "" };
+    const users = [...line.matchAll(SS_USER_RE)];
+    if (!users.length) out.push(base);
+    for (const u of users) out.push({ ...base, process: u[1], pid: Number(u[2]) });
+  }
+  return out;
+}
+
+function parseLsof(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(LSOF_RE);
+    if (!m) continue;
+    const hp = splitHostPort(m[4].split("->")[0]);
+    if (!hp) continue;
+    out.push({ protocol: m[3].toLowerCase(), address: hp[0], port: hp[1],
+               state: (m[5] || "").toUpperCase(), pid: Number(m[2]), process: m[1] });
+  }
+  return out;
+}
+
+function detectFormat(text) {
+  for (const raw of text.split(/\r?\n/)) {
+    const s = raw.trim(), low = s.toLowerCase();
+    if (!s) continue;
+    if (low.startsWith("command") && low.includes("pid") && low.includes("name")) return "lsof";
+    if (low.startsWith("netid") || low.includes("users:((")) return "ss";
+    if (low.includes("proto") && low.includes("local address")) return "netstat";
+    if (/^(tcp|udp)\s+(listen|unconn|estab)\b/.test(low)) return "ss";
+    if (/^(tcp6?|udp6?)\s+\d+\s+\d+\s/.test(low)) return "netstat";
+    if (/^(tcp|udp)\s+\S+:\d+\s/.test(low)) return "netstat";
+    if (LSOF_RE.test(s)) return "lsof";
+  }
+  return "netstat";
+}
+
+function parseAuto(text) {
+  const fmt = detectFormat(text);
+  const entries = fmt === "ss" ? parseSs(text) : fmt === "lsof" ? parseLsof(text) : parseNetstat(text);
+  return { fmt, entries };
+}
+
+function isListening(e) {
+  return e.protocol === "tcp"
+    ? ["LISTEN", "LISTENING"].includes(e.state)
+    : ["", "UNCONN", "LISTEN", "LISTENING"].includes(e.state);
+}
+
+/* ---------------- UI ---------------- */
+const SAMPLES = {
+  ss: [
+    "Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process",
+    'tcp   LISTEN 0      4096   0.0.0.0:22          0.0.0.0:*    users:(("sshd",pid=1234,fd=3))',
+    'tcp   LISTEN 0      511    127.0.0.1:8000      0.0.0.0:*    users:(("python3",pid=5678,fd=5))',
+    'tcp   LISTEN 0      511    [::]:80             [::]:*       users:(("nginx",pid=100,fd=6),("nginx",pid=101,fd=6))',
+    'udp   UNCONN 0      0      0.0.0.0:53          0.0.0.0:*    users:(("named",pid=999,fd=512))',
+  ].join("\n"),
+  win: [
+    "Active Connections",
+    "",
+    "  Proto  Local Address          Foreign Address        State           PID",
+    "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1234",
+    "  TCP    127.0.0.1:8000         0.0.0.0:0              LISTENING       5678",
+    "  TCP    192.168.1.5:52341      93.184.216.34:443      ESTABLISHED     5678",
+    "  TCP    [::]:445               [::]:0                 LISTENING       4",
+    "  UDP    0.0.0.0:500            *:*                                    1234",
+  ].join("\n"),
+  lsof: [
+    "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+    "sshd     1234 root    3u  IPv4  12345      0t0  TCP *:22 (LISTEN)",
+    "python3  5678 alice   5u  IPv4  67890      0t0  TCP 127.0.0.1:8000 (LISTEN)",
+    "node      777 alice  20u  IPv6  11111      0t0  TCP [::1]:3000 (LISTEN)",
+    "named     999 root  512u  IPv4  22222      0t0  UDP *:53",
+  ].join("\n"),
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function render() {
+  const text = $("input").value;
+  const box = $("result"), summary = $("summary");
+  if (!text.trim()) {
+    box.innerHTML = '<p class="empty">No output yet — paste something above or load a sample.<br>暂无结果——粘贴输出或点一个样本。</p>';
+    summary.textContent = "";
+    return;
+  }
+  const { fmt, entries } = parseAuto(text);
+  let rows = entries;
+  if ($("listeningOnly").checked) rows = rows.filter(isListening);
+  const portFilter = $("portFilter").value;
+  if (portFilter) rows = rows.filter((e) => e.port === Number(portFilter));
+  const key = $("sort").value;
+  rows = [...rows].sort((a, b) =>
+    key === "process" ? a.process.localeCompare(b.process) || a.port - b.port
+    : key === "pid" ? (a.pid ?? Infinity) - (b.pid ?? Infinity)
+    : a.port - b.port || a.protocol.localeCompare(b.protocol));
+
+  summary.textContent = `format / 格式: ${fmt} · ${rows.length} shown / 条` +
+    (rows.length !== entries.length ? ` (${entries.length} parsed / 共解析)` : "");
+  if (!rows.length) {
+    box.innerHTML = '<p class="empty">Nothing matched. Check the output format, or untick “Listening only”.<br>没有匹配结果，检查一下输出格式，或取消“只看监听”。</p>';
+    return;
+  }
+  box.innerHTML =
+    "<table><thead><tr><th>Proto</th><th>Address / 地址</th><th>Port / 端口</th>" +
+    "<th>State / 状态</th><th>PID</th><th>Process / 进程</th></tr></thead><tbody>" +
+    rows.map((e) =>
+      `<tr><td>${esc(e.protocol.toUpperCase())}</td><td>${esc(e.address)}</td>` +
+      `<td class="port">${e.port}</td><td>${esc(e.state || "-")}</td>` +
+      `<td>${e.pid ?? "-"}</td><td>${esc(e.process || "-")}</td></tr>`).join("") +
+    "</tbody></table>";
+}
+
+$("input").addEventListener("input", render);
+$("portFilter").addEventListener("input", render);
+$("sort").addEventListener("change", render);
+$("listeningOnly").addEventListener("change", render);
+$("clear").addEventListener("click", () => { $("input").value = ""; render(); });
+document.querySelectorAll("[data-sample]").forEach((btn) =>
+  btn.addEventListener("click", () => { $("input").value = SAMPLES[btn.dataset.sample]; render(); }));
+</script>
+</body>
+</html>
