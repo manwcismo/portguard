@@ -112,6 +112,22 @@ class TestLinuxNetstat(unittest.TestCase):
         self.assertIsNone(e.pid)
         self.assertEqual(e.local_address, "::1")
 
+    def test_udp_dash_pid_is_kept_as_listening(self):
+        # Without sudo, netstat shows "-" instead of PID/program; for UDP
+        # (no state column) that dash must not become a bogus state that
+        # filter_listening then drops.
+        entries = parse_netstat(
+            "udp        0      0 0.0.0.0:53            0.0.0.0:*"
+            "                           -\n"
+            "udp6       0      0 :::123                :::*"
+            "                                -\n"
+        )
+        self.assertEqual(
+            [(e.local_port, e.state, e.pid) for e in entries],
+            [(53, "", None), (123, "", None)],
+        )
+        self.assertEqual(len(filter_listening(entries)), 2)
+
     def test_udp_program_without_state(self):
         e = [x for x in self.entries if x.local_port == 53][0]
         self.assertEqual((e.protocol, e.state, e.pid, e.process), ("udp", "", 999, "named"))

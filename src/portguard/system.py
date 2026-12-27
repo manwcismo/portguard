@@ -51,18 +51,24 @@ def collect(
     system = system or platform.system()
     entries: list[PortEntry] = []
     errors: list[str] = []
+    succeeded = False
     for cmd, fmt in collect_commands(system):
         try:
             entries.extend(parse_auto(runner(cmd), fmt))
+            succeeded = True
         except (OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
-    if not entries and system not in ("Windows", "Darwin"):
+    if not succeeded and system not in ("Windows", "Darwin"):
         # ss missing (minimal containers): try netstat before giving up.
+        # Only when ss actually failed -- a successful ss that found no
+        # listening ports is a valid empty result, not a reason to fall
+        # back (or to error out when netstat is also absent).
         try:
             entries = parse_auto(runner(["netstat", "-tulnp"]), "netstat")
+            succeeded = True
         except (OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
-    if not entries and errors:
+    if not succeeded:
         raise OSError("; ".join(errors))
     return dedupe(filter_listening(entries))
 

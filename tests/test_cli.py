@@ -124,6 +124,39 @@ class TestKill(CliTestCase):
         self.assertIn("Terminated PID 5678", out)
 
 
+class TestValidation(CliTestCase):
+    def test_invalid_ports_are_usage_errors(self):
+        # argparse exits with code 2 on a bad type value.
+        for argv in (["check", "0"], ["check", "65536"], ["check", "-1"],
+                     ["kill", "99999"], ["list", "--port", "0"]):
+            with self.subTest(argv=argv):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.run_cli(argv)
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_kill_port_and_pid_together_refused(self):
+        with patch("portguard.cli.terminate") as terminate:
+            code, _, err = self.run_cli(["kill", "8000", "--pid", "4242"])
+        self.assertEqual(code, 2)
+        terminate.assert_not_called()
+        self.assertIn("not both", err)
+
+    def test_kill_pid_with_input_refused(self):
+        code, _, err = self.run_cli(
+            ["kill", "--pid", "4242", "--input", self.input]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--input", err)
+
+    def test_kill_protected_pid_refused_even_in_dry_run(self):
+        with patch("portguard.cli.terminate") as terminate:
+            code, out, err = self.run_cli(["kill", "--pid", "1"])
+        self.assertEqual(code, 1)
+        terminate.assert_not_called()
+        self.assertNotIn("Dry run", out)
+        self.assertIn("refusing", err)
+
+
 class TestMainEntry(unittest.TestCase):
     """main() with no argv must read sys.argv (console-script / -m path)."""
 

@@ -143,6 +143,11 @@ def _parse_netstat_line(line: str) -> PortEntry | None:
         process = ""
         # The last column is "1234/sshd", "-" or absent. For UDP there is
         # no state column, so "999/named" lands in the state group.
+        if state == "-":
+            # UDP has no state column, so a bare "-" (PID unknown, e.g.
+            # without sudo) lands in the state group.  It is not a state:
+            # leaving it there would make filter_listening drop the row.
+            state = ""
         for candidate in (pid_prog, state):
             if candidate and "/" in candidate:
                 pid_part, _, prog = candidate.partition("/")
@@ -296,7 +301,7 @@ def filter_listening(entries: list[PortEntry]) -> list[PortEntry]:
             if e.state in ("LISTEN", "LISTENING"):
                 keep.append(e)
         else:
-            if e.state in ("", "UNCONN", "LISTEN", "LISTENING"):
+            if e.state in ("", "-", "UNCONN", "LISTEN", "LISTENING"):
                 keep.append(e)
     return keep
 

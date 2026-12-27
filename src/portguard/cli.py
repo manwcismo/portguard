@@ -14,11 +14,43 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 
 from . import __version__
 from .parsers import PortEntry, dedupe, filter_listening, parse_auto
-from .system import KillRefused, collect, enrich_memory, sort_entries, terminate
+from .system import (
+    KillRefused,
+    check_killable,
+    collect,
+    enrich_memory,
+    sort_entries,
+    terminate,
+)
+
+
+def _port(value: str) -> int:
+    """argparse type: a TCP/UDP port number, 1-65535."""
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid port: {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be between 1 and 65535, got {port}"
+        )
+    return port
+
+
+def _pid(value: str) -> int:
+    """argparse type: a positive process ID."""
+    try:
+        pid = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid PID: {value!r}") from None
+    if pid < 1:
+        raise argparse.ArgumentTypeError(f"PID must be positive, got {pid}")
+    return pid
 
 
 def format_memory(kb: int | None) -> str:
@@ -104,6 +136,19 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_kill(args: argparse.Namespace) -> int:
+    if args.port is not None and args.pid is not None:
+        print(
+            "Give either a port or --pid, not both.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.input and args.pid is not None:
+        print(
+            "--input cannot be combined with --pid: a saved snapshot "
+            "says nothing about a PID on this machine.",
+            file=sys.stderr,
+        )
+        return 2
     if args.input and args.yes:
         # A saved snapshot may describe another machine; its PIDs are
         # meaningless (and dangerous) here.
@@ -134,6 +179,19 @@ def cmd_kill(args: argparse.Namespace) -> int:
             enrich_memory(entries)
         print(render_table(sort_entries(entries, "port")))
 
+    # Refuse protected PIDs even in a dry run, so the preview never
+    # promises a kill that --yes would then refuse.
+    refused = []
+    for pid in pids:
+        try:
+            check_killable(pid)
+        except KillRefused as exc:
+            refused.append(str(exc))
+    if refused:
+        for message in refused:
+            print(message, file=sys.stderr)
+        return 1
+
     if not args.yes:
         print(
             f"\nDry run: would terminate PID(s) {', '.join(map(str, pids))} "
@@ -146,7 +204,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
         try:
             terminate(pid, force=args.force)
             print(f"Terminated PID {pid}.")
-        except (KillRefused, OSError) as exc:
+        except (KillRefused, OSError, subprocess.SubprocessError) as exc:
             print(f"Could not terminate PID {pid}: {exc}", file=sys.stderr)
             failed = True
     return 1 if failed else 0
@@ -176,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     p_list = sub.add_parser("list", help="list listening ports (default)")
-    p_list.add_argument("--port", type=int, help="only this port")
+    p_list.add_argument("--port", type=_port, help="only this port")
     p_list.add_argument("--protocol", choices=["tcp", "udp"])
     p_list.add_argument(
         "--sort",
@@ -189,7 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.set_defaults(func=cmd_list)
 
     p_check = sub.add_parser("check", help="who is using this port?")
-    p_check.add_argument("port", type=int)
+    p_check.add_argument("port", type=_port)
     p_check.add_argument("--json", action="store_true")
     add_input(p_check)
     p_check.set_defaults(func=cmd_check)
@@ -197,8 +255,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_kill = sub.add_parser(
         "kill", help="terminate the process on a port (dry-run unless --yes)"
     )
-    p_kill.add_argument("port", type=int, nargs="?", help="port to free")
-    p_kill.add_argument("--pid", type=int, help="terminate this PID directly")
+    p_kill.add_argument("port", type=_port, nargs="?", help="port to free")
+    p_kill.add_argument("--pid", type=_pid, help="terminate this PID directly")
     p_kill.add_argument(
         "--yes", action="store_true", help="actually terminate (default: dry run)"
     )
@@ -221,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("kill needs a port or --pid")
     try:
         return args.func(args)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"portguard: {exc}", file=sys.stderr)
         return 2
 

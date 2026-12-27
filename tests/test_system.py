@@ -56,6 +56,28 @@ class TestCollect(unittest.TestCase):
         cmds = collect_commands("Darwin")
         self.assertEqual([c[0][0] for c in cmds], ["lsof", "lsof"])
 
+    def test_linux_ss_success_with_no_ports_is_empty_not_error(self):
+        # ss ran fine and found nothing listening: that is a valid empty
+        # result, even if netstat is not installed as a fallback.
+        def runner(cmd):
+            if cmd[0] == "ss":
+                return "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+            raise OSError("netstat: not found")
+
+        self.assertEqual(collect(runner=runner, system="Linux"), [])
+
+    def test_macos_partial_failure_still_returns_what_worked(self):
+        def runner(cmd):
+            if "-iTCP" in cmd:
+                return (
+                    "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+                    "sshd 1234 root 3u IPv4 1 0t0 TCP *:22 (LISTEN)\n"
+                )
+            raise OSError("lsof udp failed")
+
+        entries = collect(runner=runner, system="Darwin")
+        self.assertEqual([e.local_port for e in entries], [22])
+
     def test_collect_raises_when_nothing_works(self):
         def runner(cmd):
             raise OSError("nope")

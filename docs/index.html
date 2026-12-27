@@ -119,6 +119,7 @@ function parseNetstat(text) {
       const hp = splitHostPort(m[2]);
       if (!hp) continue;
       let state = m[4] || "", pid = null, process = "";
+      if (state === "-") state = "";  // UDP with unknown PID: "-" is not a state
       for (const cand of [m[5], m[4]]) {
         if (cand && cand.includes("/")) {
           const [pidPart, prog] = cand.split("/", 2);
@@ -189,7 +190,7 @@ function parseAuto(text) {
 function isListening(e) {
   return e.protocol === "tcp"
     ? ["LISTEN", "LISTENING"].includes(e.state)
-    : ["", "UNCONN", "LISTEN", "LISTENING"].includes(e.state);
+    : ["", "-", "UNCONN", "LISTEN", "LISTENING"].includes(e.state);
 }
 
 /* ---------------- UI ---------------- */

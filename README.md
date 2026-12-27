@@ -15,7 +15,9 @@ netstat/ss/lsof output and parse it locally in your browser (pure JS, no CDN).
 ## Install
 
 ```bash
-pip install .          # from a clone of this repo
+git clone https://github.com/manwcismo/portguard.git
+cd portguard
+pip install .
 # or run without installing:
 PYTHONPATH=src python3 -m portguard list
 ```
@@ -27,6 +29,7 @@ portguard                       # same as `portguard list`
 portguard list                  # all listening ports + processes + memory
 portguard list --sort memory    # biggest memory first (also: port|pid|process)
 portguard list --protocol udp --json
+portguard list --port 8000      # only this port
 portguard check 8000            # who owns port 8000? (exit 1 = free)
 portguard kill 8000             # dry run: shows what WOULD be terminated
 portguard kill 8000 --yes       # actually terminate it (SIGTERM / taskkill)
@@ -60,12 +63,28 @@ netstat -ano | portguard list --input -     # stdin works too
 `kill --yes` is refused together with `--input`: PIDs in a saved snapshot
 don't belong to this machine.
 
+Exit codes: `0` success; `1` for "port is free / nothing to kill / kill
+refused or failed"; `2` for usage errors (including a port outside
+1-65535) and for failing to query the system at all.
+
 ## Safety
 
 - `kill` is a **dry run by default**; nothing dies without `--yes`.
 - PID 0, PID 1 and portguard itself are never terminated.
 - Graceful first (`SIGTERM` / `taskkill`); `--force` escalates
   (`SIGKILL` / `taskkill /F`).
+
+## Python API
+
+```python
+from portguard import parse_auto
+
+entries = parse_auto(open("ports.txt").read())   # format auto-detected
+for e in entries:
+    print(e.protocol, e.local_address, e.local_port, e.pid, e.process)
+```
+
+`parse_netstat` / `parse_ss` / `parse_lsof` parse one known format.
 
 ## How it works
 
@@ -79,8 +98,10 @@ multi-process rows) and macOS/Linux `lsof`, IPv4 and IPv6. Memory is RSS:
 - Seeing other users' processes usually needs `sudo` (Linux/macOS) or an
   Administrator terminal (Windows); without it, PID/process may be blank.
 - Process names come from the underlying tool and may be truncated
-  (e.g. `lsof` command names, Linux `netstat` program names). Windows
-  `netstat` provides PIDs only, so the process column is empty there.
+  (e.g. `lsof` command names, Linux `netstat` program names); a Linux
+  `netstat` program name containing spaces cannot be parsed reliably.
+  Windows `netstat` provides PIDs only, so the process column is empty
+  there.
 - Memory is a snapshot of RSS at query time, not a live monitor.
 - UDP has no LISTEN state; bound UDP sockets are shown as-is.
 
@@ -115,7 +136,9 @@ portguard 列出所有监听端口及其进程、按端口查询占用、按内�
 ### 安装
 
 ```bash
-pip install .          # 在本仓库目录执行
+git clone https://github.com/manwcismo/portguard.git
+cd portguard
+pip install .
 # 或免安装直接跑：
 PYTHONPATH=src python3 -m portguard list
 ```
@@ -127,6 +150,7 @@ portguard                       # 等同于 portguard list
 portguard list                  # 列出全部监听端口 + 进程 + 内存
 portguard list --sort memory    # 按内存从大到小（也可 port|pid|process）
 portguard list --protocol udp --json
+portguard list --port 8000      # 只看这个端口
 portguard check 8000            # 查 8000 端口被谁占用（退出码 1 = 空闲）
 portguard kill 8000             # 预演：只显示将要结束谁，不动手
 portguard kill 8000 --yes       # 真正结束（SIGTERM / taskkill）
@@ -144,6 +168,9 @@ netstat -ano | portguard list --input -     # 也支持标准输入
 ```
 
 `--input` 与 `kill --yes` 不能同用：快照里的 PID 不属于本机，拒绝执行以防误杀。
+
+退出码：`0` 成功；`1` 表示端口空闲/无可结束/拒绝或结束失败；
+`2` 表示参数错误（包括端口不在 1-65535）或根本查不到系统状态。
 
 ### 安全设计
 
